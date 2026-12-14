@@ -1,0 +1,488 @@
+{
+	"name": "PL_ADF_All_Activities_Demo",
+	"properties": {
+		"description": "Demonstration of 14 ADF activity types. Configure referenced datasets and linked services before running. Delete is disabled by default.",
+		"activities": [
+			{
+				"name": "Get_Source_Metadata",
+				"type": "GetMetadata",
+				"dependsOn": [],
+				"policy": {
+					"timeout": "0.01:00:00",
+					"retry": 0,
+					"retryIntervalInSeconds": 30,
+					"secureOutput": false,
+					"secureInput": false
+				},
+				"userProperties": [],
+				"typeProperties": {
+					"fieldList": [
+						"exists",
+						"childItems"
+					],
+					"storeSettings": {
+						"type": "AzureBlobStorageReadSettings",
+						"recursive": true
+					}
+				}
+			},
+			{
+				"name": "Lookup_Config",
+				"type": "Lookup",
+				"dependsOn": [
+					{
+						"activity": "Get_Source_Metadata",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"policy": {
+					"timeout": "0.01:00:00",
+					"retry": 0,
+					"retryIntervalInSeconds": 30,
+					"secureOutput": false,
+					"secureInput": false
+				},
+				"userProperties": [],
+				"typeProperties": {
+					"source": {
+						"type": "AzureSqlSource",
+						"sqlReaderQuery": "SELECT CAST(1 AS int) AS enabled",
+						"partitionOption": "None"
+					},
+					"firstRowOnly": true
+				}
+			},
+			{
+				"name": "Filter_Files",
+				"type": "Filter",
+				"dependsOn": [
+					{
+						"activity": "Lookup_Config",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"userProperties": [],
+				"typeProperties": {
+					"items": {
+						"value": "@activity('Get_Source_Metadata').output.childItems",
+						"type": "Expression"
+					},
+					"condition": {
+						"value": "@equals(item().type, 'File')",
+						"type": "Expression"
+					}
+				}
+			},
+			{
+				"name": "Set_Status",
+				"type": "SetVariable",
+				"dependsOn": [
+					{
+						"activity": "Filter_Files",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"policy": {
+					"secureOutput": false,
+					"secureInput": false
+				},
+				"userProperties": [],
+				"typeProperties": {
+					"variableName": "status",
+					"value": "READY"
+				}
+			},
+			{
+				"name": "Append_First_File",
+				"type": "AppendVariable",
+				"dependsOn": [
+					{
+						"activity": "Set_Status",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"userProperties": [],
+				"typeProperties": {
+					"variableName": "selectedFiles",
+					"value": {
+						"value": "@if(greater(length(activity('Filter_Files').output.value), 0), first(activity('Filter_Files').output.value).name, 'NO_FILES')",
+						"type": "Expression"
+					}
+				}
+			},
+			{
+				"name": "Call_Web_Endpoint",
+				"type": "WebActivity",
+				"dependsOn": [
+					{
+						"activity": "Append_First_File",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"policy": {
+					"timeout": "0.00:10:00",
+					"retry": 0,
+					"retryIntervalInSeconds": 30,
+					"secureOutput": false,
+					"secureInput": false
+				},
+				"userProperties": [],
+				"typeProperties": {
+					"method": "GET",
+					"url": {
+						"value": "@pipeline().parameters.webUrl",
+						"type": "Expression"
+					}
+				}
+			},
+			{
+				"name": "Wait_Before_Poll",
+				"type": "Wait",
+				"dependsOn": [
+					{
+						"activity": "Call_Web_Endpoint",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"userProperties": [],
+				"typeProperties": {
+					"waitTimeInSeconds": 2
+				}
+			},
+			{
+				"name": "Poll_Until_Limit",
+				"type": "Until",
+				"dependsOn": [
+					{
+						"activity": "Wait_Before_Poll",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"userProperties": [],
+				"typeProperties": {
+					"expression": {
+						"value": "@greaterOrEquals(variables('pollCount'), pipeline().parameters.maxPolls)",
+						"type": "Expression"
+					},
+					"activities": [
+						{
+							"name": "Poll_Wait",
+							"type": "Wait",
+							"dependsOn": [],
+							"userProperties": [],
+							"typeProperties": {
+								"waitTimeInSeconds": 1
+							}
+						},
+						{
+							"name": "Calculate_Next_Count",
+							"type": "SetVariable",
+							"dependsOn": [
+								{
+									"activity": "Poll_Wait",
+									"dependencyConditions": [
+										"Succeeded"
+									]
+								}
+							],
+							"policy": {
+								"secureOutput": false,
+								"secureInput": false
+							},
+							"userProperties": [],
+							"typeProperties": {
+								"variableName": "nextPollCount",
+								"value": {
+									"value": "@add(variables('pollCount'), 1)",
+									"type": "Expression"
+								}
+							}
+						},
+						{
+							"name": "Apply_Next_Count",
+							"type": "SetVariable",
+							"dependsOn": [
+								{
+									"activity": "Calculate_Next_Count",
+									"dependencyConditions": [
+										"Succeeded"
+									]
+								}
+							],
+							"policy": {
+								"secureOutput": false,
+								"secureInput": false
+							},
+							"userProperties": [],
+							"typeProperties": {
+								"variableName": "pollCount",
+								"value": {
+									"value": "@variables('nextPollCount')",
+									"type": "Expression"
+								}
+							}
+						}
+					],
+					"timeout": "0.00:10:00"
+				}
+			},
+			{
+				"name": "Choose_Processing_Mode",
+				"type": "Switch",
+				"dependsOn": [
+					{
+						"activity": "Poll_Until_Limit",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"userProperties": [],
+				"typeProperties": {
+					"cases": [
+						{
+							"value": "NOTEBOOK",
+							"activities": [
+								{
+									"name": "Run_Databricks_Notebook",
+									"type": "DatabricksNotebook",
+									"dependsOn": [],
+									"policy": {
+										"retry": 0,
+										"retryIntervalInSeconds": 30,
+										"secureOutput": false,
+										"secureInput": false
+									},
+									"userProperties": [],
+									"typeProperties": {
+										"notebookPath": {
+											"value": "@pipeline().parameters.notebookPath",
+											"type": "Expression"
+										},
+										"baseParameters": {
+											"source": "ADF"
+										}
+									}
+								}
+							]
+						},
+						{
+							"value": "FUNCTION",
+							"activities": [
+								{
+									"name": "Run_Azure_Function",
+									"type": "AzureFunctionActivity",
+									"dependsOn": [],
+									"policy": {
+										"retry": 0,
+										"retryIntervalInSeconds": 30,
+										"secureOutput": false,
+										"secureInput": false
+									},
+									"userProperties": [],
+									"typeProperties": {
+										"functionName": {
+											"value": "@pipeline().parameters.functionName",
+											"type": "Expression"
+										},
+										"body": "{\"source\":\"ADF\"}",
+										"method": "POST"
+									}
+								}
+							]
+						}
+					],
+					"defaultActivities": [
+						{
+							"name": "Invalid_Mode",
+							"type": "Fail",
+							"dependsOn": [],
+							"userProperties": [],
+							"typeProperties": {
+								"message": "runMode must be NOTEBOOK or FUNCTION",
+								"errorCode": "INVALID_MODE"
+							}
+						}
+					],
+					"expression": {
+						"value": "@pipeline().parameters.runMode",
+						"type": "Expression"
+					}
+				}
+			},
+			{
+				"name": "Run_SQL_Stored_Procedure",
+				"type": "SqlServerStoredProcedure",
+				"dependsOn": [
+					{
+						"activity": "Choose_Processing_Mode",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"policy": {
+					"timeout": "0.01:00:00",
+					"retry": 0,
+					"retryIntervalInSeconds": 30,
+					"secureOutput": false,
+					"secureInput": false
+				},
+				"userProperties": [],
+				"typeProperties": {
+					"storedProcedureName": {
+						"value": "@pipeline().parameters.storedProcedureName",
+						"type": "Expression"
+					},
+					"storedProcedureParameters": {
+						"RunId": {
+							"value": {
+								"value": "@pipeline().RunId",
+								"type": "Expression"
+							},
+							"type": "String"
+						}
+					}
+				}
+			},
+			{
+				"name": "Optional_Delete",
+				"type": "IfCondition",
+				"dependsOn": [
+					{
+						"activity": "Run_SQL_Stored_Procedure",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"userProperties": [],
+				"typeProperties": {
+					"expression": {
+						"value": "@pipeline().parameters.enableDelete",
+						"type": "Expression"
+					},
+					"ifFalseActivities": [
+						{
+							"name": "Skip_Delete",
+							"type": "Wait",
+							"dependsOn": [],
+							"userProperties": [],
+							"typeProperties": {
+								"waitTimeInSeconds": 1
+							}
+						}
+					],
+					"ifTrueActivities": [
+						{
+							"name": "Delete_Processed_Files",
+							"type": "Delete",
+							"dependsOn": [],
+							"policy": {
+								"timeout": "0.01:00:00",
+								"retry": 0,
+								"retryIntervalInSeconds": 30,
+								"secureOutput": false,
+								"secureInput": false
+							},
+							"userProperties": [],
+							"typeProperties": {
+								"enableLogging": false,
+								"storeSettings": {
+									"type": "AzureBlobStorageReadSettings",
+									"recursive": true
+								}
+							}
+						}
+					]
+				}
+			},
+			{
+				"name": "Mark_Completed",
+				"type": "SetVariable",
+				"dependsOn": [
+					{
+						"activity": "Optional_Delete",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"policy": {
+					"secureOutput": false,
+					"secureInput": false
+				},
+				"userProperties": [],
+				"typeProperties": {
+					"variableName": "status",
+					"value": "COMPLETED"
+				}
+			}
+		],
+		"parameters": {
+			"runMode": {
+				"type": "String",
+				"defaultValue": "NOTEBOOK"
+			},
+			"enableDelete": {
+				"type": "Bool",
+				"defaultValue": false
+			},
+			"webUrl": {
+				"type": "String",
+				"defaultValue": "https://httpbin.org/get"
+			},
+			"functionName": {
+				"type": "String",
+				"defaultValue": "ProcessFile"
+			},
+			"notebookPath": {
+				"type": "String",
+				"defaultValue": "/Shared/ADF_Demo"
+			},
+			"storedProcedureName": {
+				"type": "String",
+				"defaultValue": "dbo.usp_ADF_Demo"
+			},
+			"maxPolls": {
+				"type": "Int",
+				"defaultValue": 3
+			}
+		},
+		"variables": {
+			"status": {
+				"type": "String",
+				"defaultValue": "STARTED"
+			},
+			"selectedFiles": {
+				"type": "Array",
+				"defaultValue": []
+			},
+			"pollCount": {
+				"type": "Integer",
+				"defaultValue": 0
+			},
+			"nextPollCount": {
+				"type": "Integer",
+				"defaultValue": 0
+			}
+		},
+		"annotations": [
+			"ADF activity showcase"
+		]
+	}
+}
